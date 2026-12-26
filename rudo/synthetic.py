@@ -36,6 +36,7 @@ def clear_source(dsn):
 
 
 MIGRATION=ROOT/'supabase/migrations/20261121120000_rudo_staff_control.sql'
+REPLIES_MIGRATION=ROOT/'supabase/migrations/20261121150000_rudo_staff_replies.sql'
 FACILITIES=[('account-one','facility-a','Facility A'),('account-one','facility-b','Facility B'),
             ('account-two','facility-a','Account two Facility A'),('account-two','facility-b','Account two Facility B'),
             ('account-empty','facility-empty','Empty facility')]
@@ -56,7 +57,8 @@ def bootstrap(dsn=LOCAL_DSN):
     clear_source(dsn)
     with psycopg.connect(dsn) as conn:
         conn.execute((ROOT/'staging/observer/source_fixture.sql').read_text())
-        conn.execute(MIGRATION.read_text())  # The exact production migration file.
+        conn.execute(MIGRATION.read_text())  # The exact production migration files.
+        conn.execute(REPLIES_MIGRATION.read_text())
         for account,facility,name in FACILITIES:
             conn.execute('INSERT INTO observer_control.facilities(source_id,account_id,facility_id,display_name) VALUES(%s,%s,%s,%s)',
                          (SOURCE,account,facility,name))
@@ -103,7 +105,7 @@ def bootstrap(dsn=LOCAL_DSN):
 
 def adapter(dsn=LOCAL_DSN):
     reader=make_conninfo(dsn,user='rudo_observer');audit=make_conninfo(dsn,user='rudo_observer_audit')
-    return Observer(reader,AccessAudit(audit),SOURCE,cursor_secret=b'synthetic-test-cursor-secret')
+    return Observer(reader,AccessAudit(audit),SOURCE,cursor_secret=b'synthetic-test-cursor-secret',replies=True)
 
 
 def snapshot(dsn=LOCAL_DSN):
@@ -143,3 +145,28 @@ class SyntheticBot:
 
 def admin_dsn(dsn=LOCAL_DSN):
     return make_conninfo(dsn,user='rudo_staff_admin')
+
+
+def sender_dsn(dsn=LOCAL_DSN):
+    return make_conninfo(dsn,user='rudo_sender')
+
+
+class SyntheticSender:
+    """Demo stand-in for the WhatsApp sender: no network, no token. Every send is recorded locally as
+    'sent' with a synthetic provider id, so the reply flow can be tried end to end without messaging anyone."""
+    enabled, token, account = True, 'synthetic-no-network', 'synthetic-no-network'
+
+    def __init__(self):
+        self.sent = []
+
+    def send(self, phone, body):
+        self.sent.append(phone)
+        return 'sent', f'wamid.SYNTHETIC-{len(self.sent)}'
+
+
+def open_reply_window(dsn=LOCAL_DSN):
+    """Demo only: a fresh synthetic patient message so the 24-hour WhatsApp reply window is open for Facility A."""
+    assert_disposable(dsn)
+    with psycopg.connect(dsn) as conn:
+        conn.execute("INSERT INTO public.messages(phone,role,message,message_en) VALUES(%s,'user','Synthetic question: can I visit the clinic today?','x')",
+                     (PHONES['a'],))
